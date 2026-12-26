@@ -11,7 +11,7 @@ from typing import Any
 from genieops.compiler import PayloadDiff, compile_space, diff_payloads, serialize_compact
 from genieops.databricks_client import DatabricksClient
 from genieops.linter import LintReport, lint_space
-from genieops.loader import resolve_env_config, save_space
+from genieops.loader import resolve_env_config, save_space, validate_space_name
 from genieops.migrator import remap_space_bundle
 from genieops.models import EnvironmentConfig, SpaceBundle
 
@@ -101,6 +101,8 @@ def deploy_space(
     Valida (linter), compila e realiza create-space ou update-space no Databricks.
     Antes de qualquer update-space, salva backup automático JSON da versão anterior para rollback.
     """
+    # O nome compõe os caminhos de staging e backup; recusa antes de qualquer chamada remota.
+    validate_space_name(bundle.space.name)
     target_bundle, env_cfg = _resolve_target_bundle(bundle, env_name, base_dir=base_dir)
     l_report = lint_space(target_bundle)
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -25,6 +25,8 @@ import {
   fetchSpaceLint,
   fetchSpaceRuns,
   fetchSpaces,
+  saveToken,
+  setAuthRequiredHandler,
   streamAgentQuestion,
   triggerOfflineBenchmark,
 } from './api';
@@ -52,6 +54,9 @@ export function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('overview');
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [authRequired, setAuthRequired] = useState<boolean>(false);
+  const [tokenInput, setTokenInput] = useState<string>('');
+  const [tokenRefused, setTokenRefused] = useState<boolean>(false);
 
   const [detail, setDetail] = useState<SpaceDetailResponse | null>(null);
   const [lint, setLint] = useState<LintReportResponse | null>(null);
@@ -125,8 +130,19 @@ export function App() {
   };
 
   useEffect(() => {
+    setAuthRequiredHandler(() => setAuthRequired(true));
     void loadPortfolio();
   }, []);
+
+  const handleTokenSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    saveToken(tokenInput.trim());
+    setTokenInput('');
+    setTokenRefused(true); // só aparece se a API responder 401 de novo
+    setAuthRequired(false);
+    await loadPortfolio();
+    if (selectedSpace) await loadSpaceData(selectedSpace);
+  };
 
   useEffect(() => {
     if (selectedSpace) {
@@ -260,7 +276,7 @@ export function App() {
       </header>
 
       <main className="mx-auto max-w-7xl px-6 py-6">
-        {error && (
+        {error && !authRequired && (
           <div className="mb-4 flex items-center justify-between rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 py-3 text-sm text-rose-200">
             <span>{error}</span>
             <button onClick={() => setError(null)} className="text-xs underline">
@@ -269,7 +285,44 @@ export function App() {
           </div>
         )}
 
-        {pageView === 'guide' ? (
+        {authRequired ? (
+          <form
+            onSubmit={(e) => void handleTokenSubmit(e)}
+            className="mx-auto mt-12 max-w-md rounded-xl border border-slate-800 bg-slate-900/60 p-6"
+          >
+            <h2 className="text-base font-semibold text-white">Token de acesso</h2>
+            <p className="mt-1 text-sm text-slate-400">
+              Este painel está protegido. Informe o token definido em GENIEOPS_WEB_TOKEN por quem iniciou o
+              servidor.
+            </p>
+            <label htmlFor="web-token" className="mt-4 block text-xs font-medium text-slate-300">
+              Token
+            </label>
+            <input
+              id="web-token"
+              type="password"
+              autoComplete="off"
+              autoFocus
+              required
+              pattern="\s*[!-~]+\s*"
+              title="Use só letras sem acento, números e símbolos, sem espaços no meio."
+              value={tokenInput}
+              onChange={(e) => setTokenInput(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200"
+            />
+            {tokenRefused && (
+              <p role="alert" className="mt-2 text-sm text-rose-300">
+                Token recusado. Confira o valor e tente de novo.
+              </p>
+            )}
+            <button
+              type="submit"
+              className="mt-4 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-500"
+            >
+              Entrar
+            </button>
+          </form>
+        ) : pageView === 'guide' ? (
           <HomeGuide
             portfolio={portfolio}
             onOpenDashboard={(spaceName) => {

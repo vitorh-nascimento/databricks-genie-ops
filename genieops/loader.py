@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,22 @@ from genieops.models import (
     SpaceConfig,
     TableSource,
 )
+
+# Regras aplicadas ao texto, e não ao sistema atual: `\` é um caractere comum no Linux, mas
+# separa pastas no Windows, e o mesmo repositório é usado nos dois.
+_FORBIDDEN_NAME_CHARS_RE = re.compile(r'[/\\:*?"<>|\x00-\x1f]')
+_WINDOWS_RESERVED_NAME_RE = re.compile(r"(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[0-9¹²³]) *(\..*)?", re.IGNORECASE)
+
+
+class InvalidSpaceNameError(ValueError):
+    """O nome não identifica uma pasta diretamente dentro de spaces/."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(
+            f"Nome de space inválido: {name!r}. Use o nome de uma pasta dentro de spaces/, sem barras, "
+            "'..', caracteres especiais (: * ? \" < > |), ponto ou espaço no final, nem nomes "
+            "reservados do Windows (ex.: NUL, COM1)."
+        )
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
@@ -46,6 +63,35 @@ def _write_yaml(path: Path, data: dict[str, Any]) -> None:
 def resolve_spaces_root(base_dir: Path | None = None) -> Path:
     root = base_dir or Path.cwd()
     return root / "spaces"
+
+
+def validate_space_name(name: str) -> str:
+    """Devolve `name` se ele puder ser usado como nome de uma única pasta; senão, recusa."""
+    if (
+        not name
+        or name.endswith((".", " "))  # inclui "." e ".."; o Windows descarta esses finais
+        or _FORBIDDEN_NAME_CHARS_RE.search(name)
+        or _WINDOWS_RESERVED_NAME_RE.fullmatch(name)
+    ):
+        raise InvalidSpaceNameError(name)
+    return name
+
+
+def resolve_space_dir(name: str, base_dir: Path | None = None) -> Path:
+    """Resolve spaces/<name>, garantindo que o destino real (após links) é filho direto de spaces/."""
+    spaces_root = resolve_spaces_root(base_dir)
+    space_dir = spaces_root / validate_space_name(name)
+    if space_dir.resolve().parent != spaces_root.resolve():
+        raise InvalidSpaceNameError(name)
+    return space_dir
+
+
+def _is_valid_space(name: str, base_dir: Path | None) -> bool:
+    try:
+        resolve_space_dir(name, base_dir)
+    except InvalidSpaceNameError:
+        return False
+    return True
 
 
 def resolve_env_config(
@@ -75,13 +121,15 @@ def list_spaces(base_dir: Path | None = None) -> list[str]:
     if not spaces_dir.exists():
         return []
     return sorted(
-        d.name for d in spaces_dir.iterdir() if d.is_dir() and (d / "space.yaml").exists()
+        d.name
+        for d in spaces_dir.iterdir()
+        if d.is_dir() and (d / "space.yaml").exists() and _is_valid_space(d.name, base_dir)
     )
 
 
 def load_space(name: str, base_dir: Path | None = None) -> SpaceBundle:
     """Carrega todos os arquivos YAML de um Genie Space."""
-    space_dir = resolve_spaces_root(base_dir) / name
+    space_dir = resolve_space_dir(name, base_dir)
     if not space_dir.exists():
         raise FileNotFoundError(f"Genie Space '{name}' não encontrado em {space_dir}")
 
@@ -104,7 +152,7 @@ def load_space(name: str, base_dir: Path | None = None) -> SpaceBundle:
 
 def save_space(bundle: SpaceBundle, base_dir: Path | None = None) -> Path:
     """Persiste um SpaceBundle em spaces/<name>/*.yaml de forma limpa e determinística."""
-    space_dir = bundle.root_dir or (resolve_spaces_root(base_dir) / bundle.space.name)
+    space_dir = bundle.root_dir or resolve_space_dir(bundle.space.name, base_dir)
     space_dir.mkdir(parents=True, exist_ok=True)
 
     space_dump = bundle.space.model_dump(by_alias=True, exclude_none=True)
@@ -137,7 +185,7 @@ def init_space_scaffold(
     overwrite: bool = False,
 ) -> Path:
     """Cria o scaffold declarativo inicial de um novo Genie Space."""
-    space_dir = resolve_spaces_root(base_dir) / name
+    space_dir = resolve_space_dir(name, base_dir)
     if space_dir.exists() and not overwrite:
         raise FileExistsError(f"O diretório do space '{name}' já existe em {space_dir}")
 

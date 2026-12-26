@@ -10,8 +10,33 @@ import type {
   StreamedAgentEvent,
 } from './types';
 
+const TOKEN_KEY = 'genieops_web_token';
+
+let onAuthRequired: () => void = () => {};
+
+/** Registra o que fazer quando a API responde 401 (token ausente ou recusado). */
+export function setAuthRequiredHandler(handler: () => void): void {
+  onAuthRequired = handler;
+}
+
+export function saveToken(token: string): void {
+  sessionStorage.setItem(TOKEN_KEY, token);
+}
+
+async function apiFetch(url: string, init?: RequestInit): Promise<Response> {
+  const token = sessionStorage.getItem(TOKEN_KEY);
+  const headers = new Headers(init?.headers);
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  const res = await fetch(url, { ...init, headers });
+  // Ignora respostas atrasadas de um token que já foi trocado.
+  if (res.status === 401 && sessionStorage.getItem(TOKEN_KEY) === token) {
+    onAuthRequired();
+  }
+  return res;
+}
+
 async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  const res = await apiFetch(url, init);
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
@@ -94,7 +119,7 @@ export async function streamAgentQuestion(
     onVerdict: (verdict: JudgeVerdict) => void;
   }
 ): Promise<void> {
-  const res = await fetch(`/api/spaces/${encodeURIComponent(name)}/agent/stream`, {
+  const res = await apiFetch(`/api/spaces/${encodeURIComponent(name)}/agent/stream`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
