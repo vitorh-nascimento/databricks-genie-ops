@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import webbrowser
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -26,13 +29,16 @@ from genieops.history import HistoryStore
 from genieops.judges import JudgeProviderName, create_judge
 from genieops.linter import lint_space
 from genieops.loader import (
+    InvalidSpaceNameError,
     init_space_scaffold,
     list_spaces,
     load_space,
     resolve_env_config,
     save_space,
+    validate_space_name,
 )
 from genieops.migrator import remap_space_bundle
+from genieops.models import SpaceBundle
 from genieops.profiler import profile_space
 from genieops.uc_export import build_uc_export_plan, execute_uc_export_plan
 
@@ -47,6 +53,21 @@ console = Console()
 def _build_client(profile: str | None, warehouse_id: str | None) -> DatabricksClient:
     clean_wh = None if (warehouse_id and warehouse_id.startswith("<")) else warehouse_id
     return DatabricksClient(profile=profile, warehouse_id=clean_wh)
+
+
+@contextmanager
+def _exit_on_invalid_name(hint: str = "") -> Iterator[None]:
+    """Troca o traceback de nome inválido por uma mensagem clara e exit code 1."""
+    try:
+        yield
+    except InvalidSpaceNameError as exc:
+        console.print(f"[red]Erro:[/red] {escape(str(exc))}{hint}")
+        raise typer.Exit(code=1) from exc
+
+
+def _load_space(name: str) -> SpaceBundle:
+    with _exit_on_invalid_name():
+        return load_space(name)
 
 
 @app.command("version")
@@ -71,7 +92,7 @@ def cmd_list() -> None:
     table.add_column("Ambientes")
 
     for name in names:
-        b = load_space(name)
+        b = _load_space(name)
         src_count = len(b.sources.tables) + len(b.sources.metric_views) + len(b.sources.volumes)
         envs = ", ".join(sorted(b.space.environments.keys())) or b.space.default_env
         table.add_row(name, b.space.title, str(src_count), str(len(b.benchmarks.questions)), envs)
@@ -89,7 +110,8 @@ def cmd_init(
 ) -> None:
     """Cria o scaffold declarativo completo de um novo Genie Space em spaces/<nome>/."""
     try:
-        dest = init_space_scaffold(name, title=title, catalog=catalog, schema=schema, overwrite=overwrite)
+        with _exit_on_invalid_name():
+            dest = init_space_scaffold(name, title=title, catalog=catalog, schema=schema, overwrite=overwrite)
     except FileExistsError as exc:
         console.print(f"[red]Erro:[/red] {exc}")
         raise typer.Exit(code=1)
@@ -115,13 +137,17 @@ def cmd_pull(
     env: str = typer.Option("dev", "--env", "-e", help="Ambiente a registrar em space.yaml."),
 ) -> None:
     """Importa um Genie Space existente do Databricks e converte para YAML declarativo."""
+    if name is not None:
+        with _exit_on_invalid_name():
+            validate_space_name(name)
     client = _build_client(profile=profile, warehouse_id=None)
     remote = client.get_space(space_id, include_serialized_space=True)
     inferred_name = name or (
         str(remote.get("title") or space_id).lower().replace(" ", "_").replace("-", "_")
     )
     bundle = parse_serialized_space(remote, space_name=inferred_name, env_name=env, profile=profile)
-    saved_dir = save_space(bundle)
+    with _exit_on_invalid_name(hint=" Informe outro nome com --name."):
+        saved_dir = save_space(bundle)
     console.print(
         f"[green]Genie Space '{space_id}' importado com sucesso para[/green] [bold]{saved_dir}[/bold]"
     )
@@ -139,7 +165,7 @@ def cmd_compile(
     ),
 ) -> None:
     """Compila o Genie Space para o JSON determinístico oficial `serialized_space` v2."""
-    bundle = load_space(name)
+    bundle = _load_space(name)
     if env and env != bundle.space.default_env:
         src_cfg = resolve_env_config(bundle, bundle.space.default_env)
         dst_cfg = resolve_env_config(bundle, env)
@@ -162,7 +188,7 @@ def cmd_diff(
     profile: str | None = typer.Option(None, "--profile", "-p", help="Sobrescrever perfil CLI."),
 ) -> None:
     """Compara o estado local compilado com o Genie Space remoto antes do deploy."""
-    bundle = load_space(name)
+    bundle = _load_space(name)
     env_cfg = resolve_env_config(bundle, env)
     client = _build_client(profile=profile or env_cfg.profile, warehouse_id=env_cfg.warehouse_id)
 
@@ -184,18 +210,19 @@ def cmd_deploy(
     persist_id: bool = typer.Option(False, "--persist-id", help="Salvar space_id criado em space.yaml."),
 ) -> None:
     """Valida, compila e publica o Genie Space no Databricks com backup automático da versão anterior."""
-    bundle = load_space(name)
+    bundle = _load_space(name)
     env_cfg = resolve_env_config(bundle, env)
     client = _build_client(profile=profile or env_cfg.profile, warehouse_id=env_cfg.warehouse_id)
 
-    res = deploy_space(
-        bundle,
-        env_name=env,
-        client=client,
-        dry_run=dry_run,
-        skip_lint=skip_lint,
-        persist_space_id=persist_id,
-    )
+    with _exit_on_invalid_name():
+        res = deploy_space(
+            bundle,
+            env_name=env,
+            client=client,
+            dry_run=dry_run,
+            skip_lint=skip_lint,
+            persist_space_id=persist_id,
+        )
 
     if res.action == "BLOCKED_BY_LINT":
         console.print(f"[red]{res.message}[/red]")
@@ -222,7 +249,7 @@ def cmd_migrate(
     profile: str | None = typer.Option(None, "--profile", "-p", help="Perfil CLI do destino."),
 ) -> None:
     """Promove um Genie Space entre ambientes remapeando catalog, schema e /Volumes/... em todas as superfícies."""
-    bundle = load_space(name)
+    bundle = _load_space(name)
     src_cfg = resolve_env_config(bundle, from_env)
     dst_cfg = resolve_env_config(bundle, to_env)
 
@@ -245,7 +272,8 @@ def cmd_migrate(
 
     if deploy:
         client = _build_client(profile=profile or dst_cfg.profile, warehouse_id=dst_cfg.warehouse_id)
-        res = deploy_space(remapped, env_name=to_env, client=client)
+        with _exit_on_invalid_name():
+            res = deploy_space(remapped, env_name=to_env, client=client)
         if res.action == "BLOCKED_BY_LINT":
             console.print(f"[red]{res.message}[/red]")
             raise typer.Exit(code=1)
@@ -261,7 +289,7 @@ def cmd_lint(
     strict: bool = typer.Option(False, "--strict", help="Retornar exit code 1 se houver qualquer ERROR."),
 ) -> None:
     """Executa o Genie Health Check (regras estáticas + EXPLAIN SQL opcional)."""
-    bundle = load_space(name)
+    bundle = _load_space(name)
     client = None
     warehouse_id = None
     if validate_sql:
@@ -307,7 +335,7 @@ def cmd_profile(
     query_history: bool = typer.Option(False, "--query-history", help="Consultar system.query.history (read-only)."),
 ) -> None:
     """Executa Data Profiling read-only e gera sugestões de curadoria (entity_matching, exclude, joins)."""
-    bundle = load_space(name)
+    bundle = _load_space(name)
     env_cfg = resolve_env_config(bundle, env)
     client = _build_client(profile=profile or env_cfg.profile, warehouse_id=env_cfg.warehouse_id)
 
@@ -361,7 +389,7 @@ def cmd_benchmark(
     ),
 ) -> None:
     """Executa a suíte de benchmark (offline, live, eval-run ou agent SSE) e registra histórico/regressão em SQLite."""
-    bundle = load_space(name)
+    bundle = _load_space(name)
     env_cfg = resolve_env_config(bundle, env)
     history = HistoryStore()
     eff_profile = profile or env_cfg.profile
@@ -432,7 +460,7 @@ def cmd_diagnose(
     run_id: str | None = typer.Option(None, "--run-id", help="ID da execução no history.db (padrão: última)."),
 ) -> None:
     """Classifica causa raiz das falhas e propõe plano de correção seguindo a hierarquia oficial Databricks."""
-    bundle = load_space(name)
+    bundle = _load_space(name)
     history = HistoryStore()
     run = history.get_run(run_id) if run_id else history.get_latest_run(name)
     if run is None:
@@ -475,7 +503,7 @@ def cmd_harvest_feedback(
     dedup_threshold: float = typer.Option(0.78, "--dedup-threshold", help="Limiar de similaridade semântica (0..1) para deduplicação."),
 ) -> None:
     """Coleta perguntas com falha/feedback negativo (API + audit log), deduplica semanticamente e gera rascunho YAML."""
-    bundle = load_space(name)
+    bundle = _load_space(name)
     env_cfg = resolve_env_config(bundle, env)
     if not env_cfg.space_id:
         console.print(f"[red]Erro:[/red] space_id não configurado para o ambiente '{env}'.")
@@ -519,7 +547,7 @@ def cmd_export_delta(
     limit: int = typer.Option(50, "--limit", help="Máximo de rodadas históricas a exportar."),
 ) -> None:
     """Exporta o histórico SQLite (history.db) para tabelas Delta oficiais (`genie_opt_*`) no Unity Catalog."""
-    bundle = load_space(name)
+    bundle = _load_space(name)
     env_cfg = resolve_env_config(bundle, env)
     history = HistoryStore()
     dest_sql = output_sql or (Path(".genieops") / "staging" / f"{name}_uc_export_{schema_mode}.sql")
@@ -590,7 +618,7 @@ def cmd_uc_comments(
     ),
 ) -> None:
     """Gera script SQL idempotente (COMMENT ON TABLE / ALTER COLUMN COMMENT) para o Unity Catalog."""
-    bundle = load_space(name)
+    bundle = _load_space(name)
     if env and env != bundle.space.default_env:
         src_cfg = resolve_env_config(bundle, bundle.space.default_env)
         dst_cfg = resolve_env_config(bundle, env)
@@ -627,7 +655,7 @@ def cmd_seed_star_schema(
     bundle = None
     if space:
         try:
-            bundle = load_space(space)
+            bundle = _load_space(space)
         except FileNotFoundError:
             bundle = None
 
@@ -650,7 +678,7 @@ def cmd_docs(
     output_dir: Path | None = typer.Option(None, "--output-dir", "-o", help="Diretório de saída dos artefatos."),
 ) -> None:
     """Gera SPEC_TECNICA.md, RELATORIO_EXECUTIVO.md/.html e GUIA_USUARIO.md automaticamente."""
-    bundle = load_space(name)
+    bundle = _load_space(name)
     history = HistoryStore()
     outputs = generate_docs(bundle, output_dir=output_dir, history=history)
     console.print(f"[green]Documentação gerada com sucesso para '{name}':[/green]")

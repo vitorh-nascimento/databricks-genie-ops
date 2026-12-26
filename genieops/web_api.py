@@ -23,7 +23,7 @@ from genieops.diagnoser import FIX_LEVER_HIERARCHY, diagnose_run
 from genieops.history import HistoryStore
 from genieops.judges import JudgeProviderName, create_judge
 from genieops.linter import lint_space
-from genieops.loader import list_spaces, load_space, resolve_env_config
+from genieops.loader import InvalidSpaceNameError, list_spaces, load_space, resolve_env_config
 from genieops.models import BenchmarkCase
 from genieops.uc_export import build_uc_export_plan
 
@@ -82,6 +82,8 @@ def create_app(
     def _get_bundle(name: str):
         try:
             return load_space(name, base_dir=root)
+        except InvalidSpaceNameError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

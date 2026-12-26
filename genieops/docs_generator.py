@@ -10,6 +10,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from genieops.history import BenchmarkRunRecord, HistoryStore, RegressionDiff
 from genieops.linter import LintReport, lint_space
+from genieops.loader import validate_space_name
 from genieops.models import SpaceBundle
 
 
@@ -69,7 +70,7 @@ def generate_docs(
     )
 
     out_dir = output_dir or (
-        (bundle.root_dir / "docs") if bundle.root_dir else (Path.cwd() / "docs" / bundle.space.name)
+        (bundle.root_dir / "docs") if bundle.root_dir else (Path.cwd() / "docs" / validate_space_name(bundle.space.name))
     )
     out_dir.mkdir(parents=True, exist_ok=True)
 
