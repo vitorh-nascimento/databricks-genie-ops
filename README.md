@@ -77,7 +77,8 @@ databricks-genie-ops/
 │   └── DECISOES_E_ARQUITETURA.md    # 11 ADRs e decisões de negócio / por quês do framework
 ├── .agents/rules/                   # Regras contextuais de governança de agentes (Antigravity)
 ├── GEMINI.md                        # Regras permanentes de arquitetura, segurança e qualidade
-├── tests/                           # 37 testes unitários pytest (100% offline com mocks)
+├── requirements-dev.lock            # Versões exatas (com hash) das dependências Python, usadas no CI
+├── tests/                           # 116 testes unitários pytest (100% offline com mocks)
 └── .github/workflows/genie_ci.yml   # Pipeline CI (pytest + lint + benchmark offline + docs + determinismo)
 ```
 
@@ -100,10 +101,31 @@ python -m venv .venv
 .venv\Scripts\activate
 pip install -e ".[dev]"
 
-# Validar instalação e rodar toda a suíte de testes (33 testes)
+# Validar instalação e rodar toda a suíte de testes (116 testes)
 genieops version
 pytest -v
 ruff check genieops tests
+```
+
+`pip install -e ".[dev]"` usa as versões mais recentes permitidas pelo `pyproject.toml`. Para instalar exatamente o que o CI usa:
+
+```powershell
+python -m pip install --require-hashes -r requirements-dev.lock
+python -m pip install --no-deps -e .
+```
+
+### Atualizar as dependências Python
+
+O `requirements-dev.lock` é gerado com o [uv](https://docs.astral.sh/uv/) e nunca deve ser editado à mão. Rode o comando depois de mudar dependências no `pyproject.toml` e versione os dois arquivos juntos:
+
+```powershell
+# Ajusta o lockfile ao pyproject.toml, mantendo as demais versões
+uv pip compile pyproject.toml --extra dev --universal --python-version 3.11 --generate-hashes -o requirements-dev.lock
+
+# Para subir todas as versões, acrescente --upgrade; para uma só, --upgrade-package <nome>
+
+# Confere vulnerabilidades conhecidas, como no CI
+pip-audit --require-hashes --disable-pip -r requirements-dev.lock
 ```
 
 ### Build do Painel Web Local (React + Vite + Tailwind)
@@ -236,11 +258,12 @@ genieops serve --host 0.0.0.0
 ## CI/CD & Portão de Qualidade
 
 O workflow [.github/workflows/genie_ci.yml](.github/workflows/genie_ci.yml) valida automaticamente a cada Pull Request e push na `main`:
-1. Suíte completa de testes unitários (`pytest -v` — **37/37 testes** 100% offline com mocks de CLI, HTTP/SSE e FastAPI `TestClient`).
+1. Suíte completa de testes unitários (`pytest -v` — **116/116 testes** 100% offline com mocks de CLI, HTTP/SSE e FastAPI `TestClient`).
 2. Qualidade de código (`ruff check genieops tests`).
 3. `genieops lint <space> --strict` em todos os spaces de `spaces/`.
 4. `genieops benchmark <space> --env dev --mode offline --expand-paraphrases`.
 5. Geração de documentação (`genieops docs`) e verificação de determinismo byte-a-byte do compilador `serialized_space` v2.
+6. `pip-audit` sobre `requirements-dev.lock`: o CI falha se houver vulnerabilidade conhecida em alguma dependência Python.
 
 ---
 

@@ -18,10 +18,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install GenieOps and dev dependencies
+      - name: Install GenieOps with locked dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          python -m pip install --require-hashes -r requirements-dev.lock
+          python -m pip install --no-deps -e .
 
       - name: Run unit test suite (pytest) and linter (ruff)
         run: |
@@ -46,3 +46,8 @@ jobs:
             genieops compile "$space_name" --env dev --output "/tmp/${space_name}_2.json"
             diff -u "/tmp/${space_name}_1.json" "/tmp/${space_name}_2.json"
           done
+
+      # Roda mesmo se uma etapa anterior falhar, para não esconder uma vulnerabilidade.
+      - name: Audit locked Python dependencies (pip-audit)
+        if: ${{ !cancelled() }}
+        run: pip-audit --require-hashes --disable-pip -r requirements-dev.lock
