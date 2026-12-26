@@ -44,6 +44,12 @@ def make_json_response(payload: Any, rc: int = 0, stderr: str = "") -> FakeCompl
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_web_token(monkeypatch) -> None:
+    """Um token definido no terminal de quem roda os testes não pode mudar o resultado."""
+    monkeypatch.delenv("GENIEOPS_WEB_TOKEN", raising=False)
+
+
 @pytest.fixture()
 def exemplo_bundle() -> SpaceBundle:
     return load_space("exemplo_vendas", base_dir=REPO_ROOT)

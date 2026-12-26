@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import webbrowser
 from collections.abc import Iterator
@@ -580,16 +581,32 @@ def cmd_export_delta(
         console.print("[dim]Modo dry-run seguro. Passe `--execute` para aplicar no SQL Warehouse.[/dim]")
 
 
+def _is_loopback_host(host: str) -> bool:
+    """Só reconhece o que com certeza é local; qualquer outro valor conta como exposto."""
+    try:
+        return host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 @app.command("serve")
 def cmd_serve(
-    host: str = typer.Option("127.0.0.1", "--host", help="Host de bind local."),
+    host: str = typer.Option("127.0.0.1", "--host", help="Host de bind. Fora do computador local, exige GENIEOPS_WEB_TOKEN."),
     port: int = typer.Option(8765, "--port", help="Porta HTTP do Painel Web Local."),
     no_browser: bool = typer.Option(False, "--no-browser", help="Não abrir navegador automaticamente."),
 ) -> None:
     """Inicia o Painel Web Local (FastAPI + React/Vite/Tailwind) para observabilidade dos Genie Spaces."""
     import uvicorn
 
-    from genieops.web_api import create_app
+    from genieops.web_api import WEB_TOKEN_ENV, create_app, get_web_token
+
+    exposed = not _is_loopback_host(host)
+    if exposed and get_web_token() is None:
+        console.print(
+            f"[red]Erro:[/red] o host '{escape(host)}' deixa o painel acessível a outros computadores. "
+            f"Defina um token na variável de ambiente {WEB_TOKEN_ENV} ou use o host padrão (127.0.0.1)."
+        )
+        raise typer.Exit(code=1)
 
     url = f"http://{host}:{port}"
     friendly_url = f"http://genieops.localhost:{port}" if host in ("127.0.0.1", "localhost") else url
@@ -601,6 +618,11 @@ def cmd_serve(
             title="GenieOps Dashboard (Fase 2)",
         )
     )
+    if exposed:
+        console.print(
+            "[yellow]Aviso:[/yellow] painel acessível a outros computadores. O token trafega sem "
+            "criptografia em HTTP; fora de uma rede confiável, use um proxy HTTPS ou um túnel."
+        )
     if not no_browser:
         webbrowser.open(friendly_url)
     uvicorn.run(create_app(), host=host, port=port, log_level="info")

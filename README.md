@@ -189,7 +189,7 @@ O kit pronto em [examples/curadoria_vendas/](examples/curadoria_vendas/GUIA_RODA
 | **Documentação** | `genieops docs <nome> [-o dir]` | Gera automaticamente `SPEC_TECNICA.md`, `RELATORIO_EXECUTIVO.md`, `relatorio_executivo.html` (com tabela de evolução da acurácia por rodada) e `GUIA_USUARIO.md`. |
 | **Promoção Multi-Env** | `genieops migrate <nome> --from dev --to prod [--deploy]` | Remapeia `catalog`, `schema`, `/Volumes/...` e `sql_functions` em todas as superfícies e promove entre workspaces. |
 | **Exportação Delta** | `genieops export-delta <nome> --catalog <cat> --schema <sch> [--schema-mode four_tables\|events] [--execute]` | Gera DDL + `MERGE INTO` idempotente para tabelas Delta oficiais (`genie_opt_*`) no Unity Catalog preservando rótulos de rodada. Dry-run por padrão; exige `--execute` para aplicar. |
-| **Painel Web Local** | `genieops serve [--host 127.0.0.1] [--port 8765] [--no-browser]` | Inicia o servidor FastAPI servindo a API REST/SSE e o frontend React/Vite/Tailwind. |
+| **Painel Web Local** | `genieops serve [--host 127.0.0.1] [--port 8765] [--no-browser]` | Inicia o servidor FastAPI servindo a API REST/SSE e o frontend React/Vite/Tailwind. Fora de `localhost`, exige `GENIEOPS_WEB_TOKEN` ([detalhes](#expor-o-painel-fora-do-computador-local)). |
 
 ---
 
@@ -203,6 +203,21 @@ O dashboard local roda por padrão em **`http://genieops.localhost:8765`** (e mo
 3. **Diagnóstico (Causa Raiz):** cards de causa raiz com nível de confiança, alavanca estruturada recomendada, antipadrões a evitar e referência fixa da hierarquia oficial de 8 camadas.
 4. **Agent Mode SSE + LLM-as-a-Judge:** playground de streaming Server-Sent Events exibindo em tempo real `response.created`, `reasoning`, `execute_sql`, `search_context_files`, `response.completed` e o veredito do juiz plugável (modo preview local seguro ou modo conectado ao Databricks real).
 5. **Exportação Delta (UC):** gerador interativo de SQL (`four_tables` vs `events`) com cópia rápida para execução ou revisão em PR.
+
+### Expor o painel fora do computador local
+
+Por padrão, o painel só aceita conexões do próprio computador e não pede token. Quem acessa o painel lê os Spaces e pode usar o Agent Mode ao vivo com as credenciais Databricks de quem iniciou o servidor. Por isso, `genieops serve` recusa qualquer `--host` fora de loopback enquanto não houver um token configurado:
+
+```powershell
+$env:GENIEOPS_WEB_TOKEN = python -c "import secrets; print(secrets.token_urlsafe(32))"
+$env:GENIEOPS_WEB_TOKEN  # mostra o token, para copiar e informar no painel
+genieops serve --host 0.0.0.0
+```
+
+- Com a variável definida, todas as rotas `/api/*` exigem `Authorization: Bearer <token>` e respondem `401` sem ele, inclusive em `localhost`.
+- O painel pede o token na tela e o guarda só até a aba ser fechada.
+- O token trafega sem criptografia em HTTP. Fora de uma rede confiável, use um proxy HTTPS ou um túnel (ex.: SSH).
+- A verificação do host é feita por `genieops serve`. Se você iniciar `genieops.web_api:create_app` direto no `uvicorn`, defina o token antes de expor a porta.
 
 ---
 

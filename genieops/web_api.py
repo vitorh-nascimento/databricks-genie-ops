@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+import os
+import secrets
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -26,6 +28,13 @@ from genieops.linter import lint_space
 from genieops.loader import InvalidSpaceNameError, list_spaces, load_space, resolve_env_config
 from genieops.models import BenchmarkCase
 from genieops.uc_export import build_uc_export_plan
+
+WEB_TOKEN_ENV = "GENIEOPS_WEB_TOKEN"
+
+
+def get_web_token() -> str | None:
+    """Token de acesso ao painel, lido do ambiente. Vazio equivale a não configurado."""
+    return os.environ.get(WEB_TOKEN_ENV, "").strip() or None
 
 
 class AgentStreamRequest(BaseModel):
@@ -61,6 +70,25 @@ def create_app(
         description="Observabilidade, Genie Health Check, Benchmarks, Diagnóstico e Agent Mode SSE.",
     )
 
+    web_token = get_web_token()
+    if web_token:
+
+        @app.middleware("http")
+        async def require_web_token(
+            request: Request, call_next: Callable[[Request], Awaitable[Response]]
+        ) -> Response:
+            if request.url.path.startswith("/api/"):
+                scheme, _, sent = request.headers.get("authorization", "").partition(" ")
+                valid = secrets.compare_digest(sent.strip().encode(), web_token.encode())
+                if scheme.lower() != "bearer" or not valid:
+                    return JSONResponse(
+                        {"detail": "Token de acesso ausente ou inválido."},
+                        status_code=401,
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+            return await call_next(request)
+
+    # Adicionado depois do token para ficar por fora: o preflight do navegador não leva Authorization.
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
